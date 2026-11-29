@@ -42,6 +42,49 @@ in
   hardware.bluetooth.enable = true;
   hardware.bluetooth.powerOnBoot = true;
 
+  # Classic (BR/EDR) keyboards (Keychron K8 Pro) reconnect by paging IN to the
+  # host. On kernel 6.18 the kernel advertises mgmt connection-control, and
+  # bluez 5.86 then deliberately clears global page scan ("connectable") at
+  # controller power-on, relying on per-device accept lists. That leaves
+  # classic keyboards unable to reconnect at boot until something else sets
+  # connectable. Force page scan back on, and make the adapter bondable +
+  # pairable at boot so reconnection and new pairings both work pre-login.
+  hardware.bluetooth.settings = {
+    General = {
+      AlwaysPairable = true;
+      FastConnectable = true;
+    };
+  };
+  systemd.services.bluetooth-page-scan = {
+    description = "Force BR/EDR page scan (connectable) on after bluetoothd init";
+    after = [ "bluetooth.service" ];
+    bindsTo = [ "bluetooth.service" ];
+    wantedBy = [ "bluetooth.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "bluetooth-force-connectable" ''
+        # bluetoothd clears global connectable once during controller init when
+        # the kernel supports mgmt connection-control. Re-assert it until it
+        # sticks (verify after a settle delay, not just at set time).
+        for i in $(seq 1 45); do
+          if ${pkgs.bluez}/bin/btmgmt --index 0 info 2>/dev/null |
+             grep -q 'current settings:.* connectable'; then
+            sleep 2
+            if ${pkgs.bluez}/bin/btmgmt --index 0 info 2>/dev/null |
+               grep -q 'current settings:.* connectable'; then
+              exit 0
+            fi
+          fi
+          ${pkgs.bluez}/bin/btmgmt --index 0 connectable on >/dev/null 2>&1
+          sleep 1
+        done
+        echo "connectable still off after 45s" >&2
+        exit 1
+      '';
+    };
+  };
+
   services.pulseaudio.enable = false;
   security.rtkit.enable = true;
   services.pipewire = {
